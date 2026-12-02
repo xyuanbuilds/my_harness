@@ -1,5 +1,6 @@
 // Runs against the real local Docker daemon and the `cloud-harness/sandbox:dev` image.
 // Skipped automatically when either is unavailable. Build the image with `pnpm sandbox:build`.
+// Set REQUIRE_DOCKER=1 (CI does) to fail instead of skip, so a missing image cannot go unnoticed.
 import type { GatewaySseEvent } from "@repo/shared";
 import Docker from "dockerode";
 import { eq } from "drizzle-orm";
@@ -21,8 +22,13 @@ beforeAll(async () => {
     await docker.ping();
     await docker.getImage(IMAGE).inspect();
     available = true;
-  } catch {
+  } catch (err) {
     available = false;
+    if (process.env.REQUIRE_DOCKER) {
+      throw new Error(`REQUIRE_DOCKER is set but Docker or image ${IMAGE} is unavailable`, {
+        cause: err,
+      });
+    }
   }
 });
 
