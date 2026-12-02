@@ -1,0 +1,30 @@
+{
+  "name": "@repo/acp-tunnel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Engine-agnostic WS <-> stdio NDJSON bridge that runs inside the sandbox.",
+  "bin": {
+    "acp-tunnel": "./dist/index.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./dist/tunnel.mjs",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "dev": "vp pack --watch",
+    "start": "node dist/index.mjs",
+    "test": "vp test"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "ws": "catalog:"
+  }
+}

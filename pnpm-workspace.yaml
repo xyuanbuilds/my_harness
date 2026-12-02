@@ -1,0 +1,31 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalogMode: prefer
+
+catalog:
+  # Toolchain
+  "@types/node": ^26.6.5
+  typescript: ^7.0.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
+  # ACP —— 精确锁定 SDK；默认入口即 ACP v1 stable（见 INIT.md §3.1）
+  "@agentclientprotocol/sdk": 2.12.0
+  # 沙箱 Agent 版本仅在 docker/sandbox/Dockerfile 的 ARG DSH_VERSION 中锁定（0.2.2-rc.5）
+  ws: ^8.18.2
+  "@types/ws": ^8.18.1
+  zod: ^4.0.0
+  # Web
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  "@types/react": ^19.0.0
+  "@types/react-dom": ^19.0.0
+  "@vitejs/plugin-react": ^6.3.0
+
+overrides:
+  vite@*: "catalog:"
+
+allowBuilds:
+  "@swc/core": true
+  better-sqlite3: true

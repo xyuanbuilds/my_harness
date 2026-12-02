@@ -1,0 +1,39 @@
+{
+  "name": "@repo/gateway",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Control plane: stateful ACP host, sandbox scheduler, SSE fan-out.",
+  "type": "commonjs",
+  "scripts": {
+    "build": "swc src -d dist --strip-leading-paths --config-file .swcrc",
+    "dev": "swc src -d dist --strip-leading-paths --config-file .swcrc -w & node --watch dist/main.js",
+    "start": "node dist/main.js",
+    "test": "vp test --passWithNoTests",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "catalog:",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "@repo/shared": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "dockerode": "^5.0.1",
+    "drizzle-orm": "^0.45.4",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "ws": "catalog:"
+  },
+  "devDependencies": {
+    "@swc/cli": "^0.8.2",
+    "@swc/core": "^1.16.22",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/dockerode": "^4.0.2",
+    "@types/express": "^5.0.6",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
