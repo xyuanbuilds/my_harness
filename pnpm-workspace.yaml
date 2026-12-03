@@ -26,6 +26,13 @@ catalog:
 overrides:
   vite@*: "catalog:"
 
+# pnpm 12 fails the install on unreviewed dependency build scripts. Decisions, per package:
 allowBuilds:
+  # Needed: native addons we actually load.
   "@swc/core": true
   better-sqlite3: true
+  # Denied: optional or redundant.
+  esbuild: false # drizzle-kit; works from its prebuilt platform package
+  protobufjs: false # postinstall only checks its own version scheme
+  ssh2: false # dockerode; optional native crypto for SSH transport, we use the local socket
+  cpu-features: false # optional dependency of ssh2

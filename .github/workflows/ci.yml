@@ -44,8 +44,10 @@ jobs:
         with:
           node-version: "24"
           cache: true
-      # The image embeds the bundled acp-tunnel, so build that first (root `sandbox:build` does the same).
+      # The image embeds the bundled acp-tunnel (root `sandbox:build` does the same); the gateway
+      # tests load @repo/shared from its build output. Direct `vp test` does not build dependencies.
       - run: vp run @repo/acp-tunnel#build
+      - run: vp run @repo/shared#build
       - run: docker build -f docker/sandbox/Dockerfile -t cloud-harness/sandbox:dev .
       # Real container lifecycle plus a real dsh ACP handshake; needs no model API key.
       - run: vp test tests/docker-sandbox-provider.test.ts
