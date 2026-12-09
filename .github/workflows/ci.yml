@@ -50,7 +50,7 @@ jobs:
       - run: vp run @repo/shared#build
       - run: docker build -f docker/sandbox/Dockerfile -t cloud-harness/sandbox:dev .
       # Real container lifecycle plus a real dsh ACP handshake; needs no model API key.
-      - run: vp test tests/docker-sandbox-provider.test.ts
+      - run: vp test tests/docker-sandbox-backend.test.ts
         working-directory: apps/gateway
         env:
           REQUIRE_DOCKER: "1"
