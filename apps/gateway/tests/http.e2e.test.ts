@@ -19,12 +19,14 @@ const TOKEN = "test-gateway-token";
 let app: INestApplication;
 let base: string;
 let dir: string;
+const accessLines: string[] = [];
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "gateway-e2e-"));
   const repo = resolve(__dirname, "../../..");
   const config: GatewayConfig = {
     port: 0,
+    host: "127.0.0.1",
     gatewayToken: TOKEN,
     encKey: randomBytes(32),
     databasePath: join(dir, "gateway.db"),
@@ -34,8 +36,10 @@ beforeAll(async () => {
     localTunnelCommand: ["node", join(repo, "packages/acp-tunnel/src/index.ts")],
     agentCmd: `node ${join(__dirname, "fixtures/fake-acp-agent.mts")}`,
     idleTimeoutMs: 60_000,
+    corsOrigins: ["http://localhost:5173"],
+    rateLimitPerMin: 0,
   };
-  app = await createApp(config);
+  app = await createApp(config, { accessLog: (l) => accessLines.push(l) });
   await app.listen(0, "127.0.0.1");
   base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}/api`;
 });
@@ -201,6 +205,42 @@ describe("gateway HTTP API", () => {
     expect((await api("POST", `/sessions/${session.id}/prompt`, { text: " " })).status).toBe(400);
     expect((await api("POST", `/sessions/nope/prompt`, { text: "x" })).status).toBe(404);
     expect((await api("GET", `/sessions/nope`)).status).toBe(404);
+  });
+
+  test("domain errors share the standard error body", async () => {
+    const missing = await api<{ statusCode: number; message: string }>(
+      "POST",
+      "/sessions/nope/prompt",
+      { text: "x" },
+    );
+    expect(missing.body).toMatchObject({
+      statusCode: 404,
+      message: expect.stringContaining("nope"),
+    });
+  });
+
+  test("request bodies are validated: every problem is reported, wrong types are 400", async () => {
+    const bad = await api<{ statusCode: number; message: string[] }>("POST", "/providers", {
+      name: " ",
+      driver: "nope",
+      baseUrl: "ftp://x",
+      models: [],
+      defaultModel: "m",
+    });
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toEqual(
+      expect.arrayContaining([
+        "name is required",
+        'driver must be "deepseek" or "openai-compatible"',
+        "baseUrl must be an http(s) URL",
+        "models must be non-empty",
+      ]),
+    );
+    const noText = await api("POST", `/sessions/${session.id}/prompt`, { text: 42 });
+    expect(noText.status).toBe(400);
+    const noBody = await api("POST", `/sessions/${session.id}/prompt`);
+    expect(noBody.status).toBe(400);
+    expect((await api("POST", "/sessions", { title: 1 })).status).toBe(400);
   });
 
   test("delete removes the session and its sandbox", async () => {

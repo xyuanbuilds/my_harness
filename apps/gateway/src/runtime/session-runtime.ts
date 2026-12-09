@@ -28,7 +28,7 @@ export interface SessionRuntime {
   ): AsyncIterable<SequencedEvent>;
 
   /** Closes the ACP connection and destroys the sandbox. */
-  dispose(sessionId: string): Promise<void>;
+  destroy(sessionId: string): Promise<void>;
 
   /** Gateway shutdown: closes all ACP connections and stops (not destroys) all sandboxes. */
   close(): Promise<void>;

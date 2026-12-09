@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, test } from "vite-plus/test";
 import { openDatabase } from "../src/db/database";
 import { sessions } from "../src/db/schema";
 import { createSessionRuntime } from "../src/runtime/default-session-runtime";
-import { DockerSandboxProvider, SESSION_LABEL } from "../src/runtime/docker-sandbox-provider";
+import { DockerSandboxBackend, SESSION_LABEL } from "../src/runtime/docker-sandbox-backend";
 import type { SessionRuntime } from "../src/runtime/session-runtime";
 
 const IMAGE = process.env.SANDBOX_IMAGE ?? "cloud-harness/sandbox:dev";
@@ -46,7 +46,7 @@ afterEach(async () => {
   }
 });
 
-async function waitHealthy(p: DockerSandboxProvider, id: string) {
+async function waitHealthy(p: DockerSandboxBackend, id: string) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     if (await p.checkHealth(id)) return;
@@ -55,10 +55,10 @@ async function waitHealthy(p: DockerSandboxProvider, id: string) {
   throw new Error("sandbox never became healthy");
 }
 
-describe("DockerSandboxProvider (real Docker)", () => {
+describe("DockerSandboxBackend (real Docker)", () => {
   test("create, stop, restart keeps the filesystem, destroy", async (ctx) => {
     if (!available) ctx.skip();
-    const p = new DockerSandboxProvider({ image: IMAGE });
+    const p = new DockerSandboxBackend({ image: IMAGE });
     const a = await p.createAndStart({ sessionId: RUN, env: { SANDBOX_TOKEN: "t" } });
     await waitHealthy(p, a.sandboxId);
     expect(await p.listOwned()).toContainEqual({
@@ -106,7 +106,7 @@ describe("DockerSandboxProvider (real Docker)", () => {
         createdAt: now,
       })
       .run();
-    const sandboxes = new DockerSandboxProvider({ image: IMAGE });
+    const sandboxes = new DockerSandboxBackend({ image: IMAGE });
     let runtime: SessionRuntime | undefined;
     try {
       runtime = await createSessionRuntime({ db, sandboxes, launchEnv: async () => ({}) });

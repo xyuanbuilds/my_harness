@@ -2,13 +2,15 @@
   "name": "cloud-harness",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "ready": "vp check && vp run -r test && vp run -r build",
     "dev": "vp run -r --parallel dev",
     "build": "vp run -r build",
     "test": "vp run -r test",
-    "sandbox:build": "vp run @repo/acp-tunnel#build && docker build -f docker/sandbox/Dockerfile -t cloud-harness/sandbox:dev ."
+    "sandbox:build": "vp run @repo/acp-tunnel#build && docker build -f docker/sandbox/Dockerfile -t cloud-harness/sandbox:dev .",
+    "e2e:ui": "vp run @repo/web#e2e"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

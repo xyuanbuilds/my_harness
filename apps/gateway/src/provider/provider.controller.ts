@@ -1,5 +1,11 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
-import type { ProviderView, TestProviderResponse, UpsertProviderRequest } from "@repo/shared";
+import {
+  upsertProviderRequestSchema,
+  type ProviderView,
+  type TestProviderResponse,
+  type UpsertProviderRequest,
+} from "@repo/shared";
+import { ZodPipe } from "../zod-validation.pipe";
 import { ProviderService } from "./provider.service";
 
 @Controller("providers")
@@ -13,7 +19,9 @@ export class ProviderController {
 
   /** Create, or update when `id` is set. Omit `apiKey` on update to keep the stored key. */
   @Post()
-  upsert(@Body() body: UpsertProviderRequest): ProviderView {
+  upsert(
+    @Body(new ZodPipe(upsertProviderRequestSchema)) body: UpsertProviderRequest,
+  ): ProviderView {
     return this.providers.upsert(body);
   }
 

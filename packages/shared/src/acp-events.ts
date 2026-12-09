@@ -14,7 +14,7 @@ export type GatewaySseEvent =
       type: "sandbox.lifecycle";
       sessionId: string;
       status: SandboxLifecycleStatus;
-      /** e.g. "context_reset" when the sandbox restarted without `session/load` support. */
+      /** e.g. "context_reset" when the restarted agent could not `session/resume` (docs/adr/0008). */
       message?: string;
       timestamp: number;
     }

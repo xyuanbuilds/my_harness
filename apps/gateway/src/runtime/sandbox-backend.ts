@@ -1,6 +1,6 @@
 /**
  * Seam between SessionRuntime and wherever sandboxes physically run (INIT.md §3.4, §8.1).
- * Adapters: DockerSandboxProvider (production/local Docker) and LocalProcessSandboxProvider
+ * Adapters: DockerSandboxBackend (production/local Docker) and LocalProcessSandboxBackend
  * (spawns acp-tunnel on the host; used by integration tests, no Docker required).
  *
  * Contract: the gateway talks to a sandbox only via `healthHttpUrl` and `acpWsUrl`.
@@ -24,7 +24,7 @@ export interface SandboxInstanceInfo {
   status: "creating" | "running" | "stopped" | "error";
 }
 
-export interface SandboxProvider {
+export interface SandboxBackend {
   /**
    * Creates a sandbox, or restarts `opts.sandboxId` if it still exists. Resolves once the process is
    * started, not healthy. On restart the provider may ignore `opts.env` (Docker keeps the original env).

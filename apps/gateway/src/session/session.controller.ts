@@ -1,20 +1,19 @@
 import {
-  BadRequestException,
   Body,
-  ConflictException,
   Controller,
   Delete,
   Get,
   HttpCode,
   Inject,
-  NotFoundException,
   Param,
   Post,
   Req,
   Res,
 } from "@nestjs/common";
 import {
+  createSessionRequestSchema,
   parseResumeSeq,
+  promptRequestSchema,
   toSseFrame,
   type CreateSessionRequest,
   type PromptRequest,
@@ -22,10 +21,11 @@ import {
   type SessionDetail,
   type SessionView,
 } from "@repo/shared";
+import { SkipThrottle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
-import { SessionNotFoundError } from "../runtime/default-session-runtime";
-import { TurnInProgressError, type SessionRuntime } from "../runtime/session-runtime";
+import type { SessionRuntime } from "../runtime/session-runtime";
 import { RUNTIME } from "../tokens";
+import { ZodPipe } from "../zod-validation.pipe";
 import { SessionService } from "./session.service";
 
 const HEARTBEAT_MS = 15_000;
@@ -43,8 +43,8 @@ export class SessionController {
   }
 
   @Post()
-  create(@Body() body: CreateSessionRequest): SessionView {
-    return this.sessions.create(body ?? {});
+  create(@Body(new ZodPipe(createSessionRequestSchema)) body: CreateSessionRequest): SessionView {
+    return this.sessions.create(body);
   }
 
   @Get(":id")
@@ -54,17 +54,11 @@ export class SessionController {
 
   @Post(":id/prompt")
   @HttpCode(202)
-  async prompt(@Param("id") id: string, @Body() body: PromptRequest): Promise<PromptResponse> {
-    if (typeof body?.text !== "string" || !body.text.trim()) {
-      throw new BadRequestException("text is required");
-    }
-    try {
-      return await this.runtime.prompt(id, body.text);
-    } catch (err) {
-      if (err instanceof TurnInProgressError) throw new ConflictException(err.message);
-      if (err instanceof SessionNotFoundError) throw new NotFoundException(err.message);
-      throw err;
-    }
+  async prompt(
+    @Param("id") id: string,
+    @Body(new ZodPipe(promptRequestSchema)) body: PromptRequest,
+  ): Promise<PromptResponse> {
+    return this.runtime.prompt(id, body.text);
   }
 
   @Post(":id/cancel")
@@ -84,6 +78,7 @@ export class SessionController {
    * SSE: replays events after `Last-Event-ID` (or `?after=`), then streams live ones.
    * EventSource reconnects send Last-Event-ID automatically (INIT.md §5.3).
    */
+  @SkipThrottle()
   @Get(":id/stream")
   async stream(@Param("id") id: string, @Req() req: Request, @Res() res: Response): Promise<void> {
     this.sessions.assertExists(id);

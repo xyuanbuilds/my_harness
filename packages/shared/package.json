@@ -20,7 +20,8 @@
     "test": "vp test"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "catalog:"
+    "@agentclientprotocol/sdk": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

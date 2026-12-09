@@ -1,5 +1,7 @@
 # 基于 DeepSeek-Harness 与 ACP 协议的云端 Harness 平台（MVP）基础架构文档
 
+> **权威来源**：领域术语以根目录 [`GLOSSARY.md`](./GLOSSARY.md) 为准，架构决策以 [`docs/adr/`](./docs/adr/) 为准。本文是最初的设计稿和实现记录，两者冲突时以 GLOSSARY 和 ADR 为准。
+
 ## 1. 项目背景与 MVP 目标
 
 本项目旨在基于开源智能体运行时 `deepseek-harness`（`@deepseek-ai/dsh`）与行业标准 **ACP（Agent Client Protocol，智能体客户端协议）**，构建一套控制面与执行面彻底解耦、引擎可热插拔的云端智能体底座（Cloud Agent Harness）。
@@ -355,7 +357,7 @@ React Web               NestJS Gateway              Docker Engine          Sandb
    |<-- SSE: turn.completed ---|                                                       |
 ```
 
-_(注：**后续对话轮次**直接复用已建立的 ACP WebSocket 连接与 `acpSessionId` 调用步骤 7，延迟为毫秒级；当会话闲置超过 15 分钟，网关 `IdleReaper` 自动停止容器回收资源，下次提问时通过 `session/new` 或 `session/load` 恢复上下文。)_
+_(注：**后续对话轮次**直接复用已建立的 ACP WebSocket 连接与 `acpSessionId` 调用步骤 7，延迟为毫秒级；当会话闲置超过 15 分钟，网关 `IdleReaper` 自动停止容器回收资源，下次提问时通过 `session/resume` 恢复上下文，失败则 `session/new`（见 §8.4）。)_
 
 ---
 
@@ -431,8 +433,9 @@ Seam（每个都有两个 Adapter，因此是真实 Seam 而不是假设的）�
 IdleReaper **停止**（`stop`）而非**销毁**（`destroy`）容器。dsh 把会话持久化在 `$DSH_HOME/sessions/--workspace--/<acpSessionId>/session.v4.jsonl.zstd`，随容器文件系统保留。重新拉起后：
 
 1. 若 `initialize` 返回 `agentCapabilities.sessionCapabilities.resume`，调用 `session/resume`（`{ sessionId, cwd: '/workspace', mcpServers: [] }`）恢复；
-2. 否则若返回 `agentCapabilities.loadSession === true`，调用 `session/load`（会回放历史 `session/update`，网关需丢弃这批重放事件，避免重复落库）；
-3. 都不支持则调用 `session/new`，并推送 `sandbox.lifecycle`（`message: "context_reset"`），UI 显示“上下文已重置，工作区文件保留”。
+2. 不支持或失败则调用 `session/new`，并推送 `sandbox.lifecycle`（`message: "context_reset"`），UI 显示“上下文已重置，工作区文件保留”。
+
+> **修订**：原设计中的 `session/load` 第二选择**不实现**（dsh 不支持 load，且需要丢弃重放事件），见 ADR-0008。
 
 只有 `DELETE /api/sessions/:id` 才 `destroy`。
 
@@ -442,12 +445,12 @@ IdleReaper **停止**（`stop`）而非**销毁**（`destroy`）容器。dsh 把
 
 ### 8.6 鉴权、密钥与配置
 
-| 环境变量（网关）   | 用途                                                                                                                                 |
-| :----------------- | :----------------------------------------------------------------------------------------------------------------------------------- |
-| `GATEWAY_TOKEN`    | 单用户鉴权：前端 REST 请求带 `Authorization: Bearer`；SSE 因 `EventSource` 不能设置 Header，改用 `?token=` 查询参数（或同站 Cookie） |
-| `PROVIDER_ENC_KEY` | AES-256-GCM 主密钥（32 字节 base64）；缺失时网关拒绝启动                                                                             |
-| `SANDBOX_IMAGE`    | 沙箱镜像名，默认 `cloud-harness/sandbox:dev`                                                                                         |
-| `DATABASE_PATH`    | SQLite 文件路径，默认 `./data/gateway.db`                                                                                            |
+| 环境变量（网关）   | 用途                                                                                                                                                     |
+| :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GATEWAY_TOKEN`    | 单用户鉴权：前端 REST 请求带 `Authorization: Bearer`；SSE 因 `EventSource` 不能设置 Header，改用 `?token=` 查询参数（或同站 Cookie）。**必填**，见 §8.12 |
+| `PROVIDER_ENC_KEY` | AES-256-GCM 主密钥（32 字节 base64）；缺失时网关拒绝启动                                                                                                 |
+| `SANDBOX_IMAGE`    | 沙箱镜像名，默认 `cloud-harness/sandbox:dev`                                                                                                             |
+| `DATABASE_PATH`    | SQLite 文件路径，默认 `./data/gateway.db`                                                                                                                |
 
 `SANDBOX_TOKEN` 每个沙箱随机生成（32 字节）。**修订：需要存进 `sessions.sandbox_token`**，因为 Docker 重新启动已停止的容器时会沿用创建时的环境变量；如果 token 只存在内存里，网关重启后就连不上这些容器了。它只是本机内部网络上的凭据，MVP 阶段明文存放；V2 可以用 `PROVIDER_ENC_KEY` 加密。
 
@@ -533,3 +536,12 @@ IdleReaper **停止**（`stop`）而非**销毁**（`destroy`）容器。dsh 把
   - 停止按钮在 dsh 执行 `sleep 60` 时生效，约 90 毫秒后本轮结束；
   - 刷新页面后历史完整回放；
   - 沙箱启动失败时显示错误信息和错误码。
+
+### 8.12 默认安全（2026-12-06）
+
+沙箱内的 Agent 以完全权限运行（§8.9），所以能访问网关 API 的人就等于能在宿主机的容器里执行任意命令。因此网关默认“关闭”：
+
+- **`GATEWAY_TOKEN` 必填**，缺失时进程直接退出。仅本地开发可设 `ALLOW_INSECURE_NO_AUTH=1` 跳过，此时启动会打印警告。
+- **默认只监听 `127.0.0.1`**，用 `GATEWAY_HOST` 修改。没有 Token 时，即使设置了 `ALLOW_INSECURE_NO_AUTH=1`，也不允许绑定到非回环地址。
+- 部署到公网时应放在带 TLS 的反向代理之后：SSE 用 `?token=` 传递凭据，会出现在访问日志和浏览器历史里。
+- 已知且暂未解决的风险：Provider 的 API Key 通过环境变量注入沙箱，沙箱内的 Agent 能读到它。根治办法是由网关做模型代理，沙箱只持有短期令牌（留待后续）。

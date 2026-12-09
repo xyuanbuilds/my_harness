@@ -4,11 +4,7 @@ import { once } from "node:events";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import type {
-  SandboxInstanceInfo,
-  SandboxLaunchOptions,
-  SandboxProvider,
-} from "./sandbox-provider";
+import type { SandboxInstanceInfo, SandboxLaunchOptions, SandboxBackend } from "./sandbox-backend";
 
 export interface LocalProcessSandboxOptions {
   /** Directory holding one subdirectory per sandbox (its /workspace and DSH_HOME equivalents). */
@@ -31,7 +27,7 @@ interface Entry {
  * Sandbox ids are only meaningful within this gateway process, so `listOwned` never reports orphans
  * from a previous run (their processes die with the gateway).
  */
-export class LocalProcessSandboxProvider implements SandboxProvider {
+export class LocalProcessSandboxBackend implements SandboxBackend {
   private readonly entries = new Map<string, Entry>();
 
   constructor(private readonly opts: LocalProcessSandboxOptions) {}

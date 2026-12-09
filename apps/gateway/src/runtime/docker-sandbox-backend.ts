@@ -1,9 +1,5 @@
 import Docker from "dockerode";
-import type {
-  SandboxInstanceInfo,
-  SandboxLaunchOptions,
-  SandboxProvider,
-} from "./sandbox-provider";
+import type { SandboxInstanceInfo, SandboxLaunchOptions, SandboxBackend } from "./sandbox-backend";
 
 export const SESSION_LABEL = "cloud-harness.session";
 const TUNNEL_PORT = "3080/tcp";
@@ -19,7 +15,7 @@ export interface DockerSandboxOptions {
  * One container per session (INIT.md §5.1). Ports are published on 127.0.0.1 only, with a random
  * host port that changes on every start, so the URL is re-read from `inspect` each time.
  */
-export class DockerSandboxProvider implements SandboxProvider {
+export class DockerSandboxBackend implements SandboxBackend {
   private readonly docker: Docker;
 
   constructor(private readonly opts: DockerSandboxOptions) {

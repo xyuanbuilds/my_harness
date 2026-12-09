@@ -14,14 +14,14 @@ import WebSocket from "ws";
 import type { Db } from "../db/database";
 import { sessions, turns } from "../db/schema";
 import { EventLog } from "./event-log";
-import type { SandboxProvider } from "./sandbox-provider";
+import type { SandboxBackend } from "./sandbox-backend";
 import { TurnInProgressError, type SessionRuntime } from "./session-runtime";
 
 export type SessionRow = typeof sessions.$inferSelect;
 
 export interface SessionRuntimeDeps {
   db: Db;
-  sandboxes: SandboxProvider;
+  sandboxes: SandboxBackend;
   /** Env for a new sandbox: decrypted provider credentials, optional ACP_AGENT_CMD override, ... */
   launchEnv(session: SessionRow): Promise<Record<string, string>>;
   /** Stop an idle sandbox after this long without a turn. Default 15 min. */
@@ -57,7 +57,13 @@ interface Live {
   conn?: ClientConnection;
   acpSessionId?: string;
   booting?: Promise<void>;
+  /** Connection opened by boot() that is not yet published as `conn`; destroy/close must be able to abort it. */
+  pendingConn?: ClientConnection;
   turn?: Turn;
+  /** Settles when the current/last turn has fully finished (runTurn never rejects). */
+  turnDone?: Promise<void>;
+  /** Set by destroy()/close(): boot() bails out at its next checkpoint and no new turns start. */
+  stopping?: boolean;
   idleTimer?: NodeJS.Timeout;
   /** Connections we closed on purpose; their close is not an error. */
   intentionalClose: WeakSet<ClientConnection>;
@@ -81,6 +87,7 @@ class DefaultSessionRuntime implements SessionRuntime {
   private readonly idleTimeoutMs: number;
   private readonly healthTimeoutMs: number;
   private readonly diag: (line: string) => void;
+  private closed = false;
 
   constructor(private readonly deps: SessionRuntimeDeps) {
     this.log = new EventLog(deps.db);
@@ -115,6 +122,7 @@ class DefaultSessionRuntime implements SessionRuntime {
   async prompt(sessionId: string, text: string): Promise<{ turnId: string }> {
     this.getSession(sessionId);
     const live = this.liveFor(sessionId);
+    if (this.closed || live.stopping) throw new Error(`Session ${sessionId} is shutting down`);
     if (live.turn) throw new TurnInProgressError(sessionId);
 
     const turn: Turn = { id: randomUUID(), assistantText: "", cancelRequested: false };
@@ -128,7 +136,7 @@ class DefaultSessionRuntime implements SessionRuntime {
     this.touch(sessionId);
     this.emit({ type: "turn.started", sessionId, turnId: turn.id, prompt: text, timestamp: now });
 
-    void this.runTurn(sessionId, turn, text);
+    live.turnDone = this.runTurn(sessionId, turn, text);
     return { turnId: turn.id };
   }
 
@@ -149,11 +157,13 @@ class DefaultSessionRuntime implements SessionRuntime {
     return this.log.subscribe(sessionId, afterSeq, signal);
   }
 
-  async dispose(sessionId: string): Promise<void> {
+  async destroy(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId);
     if (live) {
+      live.stopping = true;
       clearTimeout(live.idleTimer);
-      this.closeConnection(live);
+      this.closeConnection(live); // aborts an in-flight prompt
+      await this.settle(live); // a booting sandbox must exist (and be recorded) before we destroy it
       this.live.delete(sessionId);
     }
     const row = this.deps.db.select().from(sessions).where(eq(sessions.id, sessionId)).get();
@@ -161,8 +171,20 @@ class DefaultSessionRuntime implements SessionRuntime {
   }
 
   async close(): Promise<void> {
-    const ids = [...this.live.keys()];
-    await Promise.all(ids.map((id) => this.stopSandbox(id, "gateway shutdown")));
+    this.closed = true;
+    for (const live of this.live.values()) live.stopping = true;
+    await Promise.all([...this.live.keys()].map((id) => this.stopSandbox(id, "gateway shutdown")));
+  }
+
+  /** Waits until boot and the current turn are done. Both bail out quickly once `stopping` is set. */
+  private async settle(live: Live): Promise<void> {
+    await live.booting?.catch(() => {});
+    await live.turnDone;
+  }
+
+  /** boot() checkpoint: abandon the boot if the session is being destroyed or the gateway is closing. */
+  private checkNotStopping(live: Live): void {
+    if (live.stopping) throw new TurnFailure("shutting_down", "Session is shutting down");
   }
 
   // ---------------------------------------------------------------- turn
@@ -247,6 +269,7 @@ class DefaultSessionRuntime implements SessionRuntime {
       this.lifecycle(sessionId, "creating");
       const token = row.sandboxToken ?? randomBytes(32).toString("base64url");
       const env = { ...(await this.deps.launchEnv(row)), SANDBOX_TOKEN: token };
+      this.checkNotStopping(live);
       const info = await sandboxes.createAndStart({
         sessionId,
         sandboxId: row.sandboxId ?? undefined,
@@ -256,9 +279,12 @@ class DefaultSessionRuntime implements SessionRuntime {
         .set({ sandboxId: info.sandboxId, sandboxToken: token })
         .where(eq(sessions.id, sessionId))
         .run();
+      // The sandbox now exists and is recorded, so whoever is stopping us can find and remove it.
+      this.checkNotStopping(live);
 
       this.lifecycle(sessionId, "booting");
-      await this.waitHealthy(info.sandboxId);
+      await this.waitHealthy(info.sandboxId, live);
+      this.checkNotStopping(live);
 
       this.lifecycle(sessionId, "acp_handshaking");
       conn = this.connectionFor(sessionId).connect(
@@ -267,6 +293,7 @@ class DefaultSessionRuntime implements SessionRuntime {
           headers: { Authorization: `Bearer ${token}` },
         }),
       );
+      live.pendingConn = conn;
       const init = await conn.agent.request(methods.agent.initialize, {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -277,7 +304,9 @@ class DefaultSessionRuntime implements SessionRuntime {
         row.acpSessionId,
       );
       await this.selectModel(conn, acpSessionId, configOptions, row.model);
+      this.checkNotStopping(live);
 
+      live.pendingConn = undefined;
       live.conn = conn;
       live.acpSessionId = acpSessionId;
       const opened = conn;
@@ -285,11 +314,13 @@ class DefaultSessionRuntime implements SessionRuntime {
       db.update(sessions).set({ acpSessionId }).where(eq(sessions.id, sessionId)).run();
       this.lifecycle(sessionId, "ready", contextReset ? "context_reset" : undefined);
     } catch (err) {
+      live.pendingConn = undefined;
       if (conn) {
         live.intentionalClose.add(conn);
         conn.close();
       }
-      this.lifecycle(sessionId, "error", errorMessage(err));
+      const shuttingDown = err instanceof TurnFailure && err.code === "shutting_down";
+      this.lifecycle(sessionId, shuttingDown ? "stopped" : "error", errorMessage(err));
       throw err instanceof TurnFailure
         ? err
         : new TurnFailure("sandbox_boot_failed", errorMessage(err));
@@ -382,9 +413,10 @@ class DefaultSessionRuntime implements SessionRuntime {
       });
   }
 
-  private async waitHealthy(sandboxId: string): Promise<void> {
+  private async waitHealthy(sandboxId: string, live: Live): Promise<void> {
     const deadline = Date.now() + this.healthTimeoutMs;
     while (Date.now() < deadline) {
+      this.checkNotStopping(live);
       if (await this.deps.sandboxes.checkHealth(sandboxId)) return;
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -403,6 +435,11 @@ class DefaultSessionRuntime implements SessionRuntime {
   }
 
   private closeConnection(live: Live): void {
+    // A handshake still in flight is aborted too, so a stuck agent cannot block destroy/close.
+    if (live.pendingConn) {
+      live.intentionalClose.add(live.pendingConn);
+      live.pendingConn.close();
+    }
     if (!live.conn) return;
     live.intentionalClose.add(live.conn);
     live.conn.close();
@@ -414,6 +451,7 @@ class DefaultSessionRuntime implements SessionRuntime {
   private armIdle(sessionId: string): void {
     const live = this.liveFor(sessionId);
     clearTimeout(live.idleTimer);
+    if (live.stopping) return;
     live.idleTimer = setTimeout(() => {
       if (live.turn || live.booting || !live.conn) return;
       void this.stopSandbox(sessionId, "idle");
@@ -427,6 +465,7 @@ class DefaultSessionRuntime implements SessionRuntime {
     clearTimeout(live.idleTimer);
     const hadConnection = !!live.conn;
     this.closeConnection(live);
+    if (live.stopping) await this.settle(live);
     const row = this.deps.db.select().from(sessions).where(eq(sessions.id, sessionId)).get();
     if (row?.sandboxId) await this.deps.sandboxes.stop(row.sandboxId).catch(() => {});
     if (hadConnection) this.lifecycle(sessionId, "stopped", reason);

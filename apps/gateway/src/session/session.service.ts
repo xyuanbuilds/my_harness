@@ -85,7 +85,7 @@ export class SessionService {
 
   async remove(id: string): Promise<void> {
     this.getRow(id);
-    await this.runtime.dispose(id);
+    await this.runtime.destroy(id);
     this.db.transaction((tx) => {
       tx.delete(sessionEvents).where(eq(sessionEvents.sessionId, id)).run();
       tx.delete(turns).where(eq(turns.sessionId, id)).run();

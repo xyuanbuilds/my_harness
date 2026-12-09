@@ -7,6 +7,8 @@
 //   "crash ..."       exit the process mid-turn
 //   anything else     thought -> write tool call -> message "echo: <text> (turn N)" -> usage
 // Sessions persist under <cwd>/.fake-agent so session/resume works across process restarts.
+// FAKE_AGENT_RESUME=0 hides the resume capability; =fail advertises it but rejects every resume.
+// Either forces a context reset on restart.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -52,7 +54,7 @@ const app = agent({ name: "fake-acp-agent" })
     agentInfo: { name: "fake-acp-agent", version: "0.0.0" },
     agentCapabilities: {
       promptCapabilities: { image: false, audio: false, embeddedContext: false },
-      sessionCapabilities: { resume: {} },
+      sessionCapabilities: process.env.FAKE_AGENT_RESUME === "0" ? {} : { resume: {} },
     },
     authMethods: [],
   }))
@@ -64,7 +66,8 @@ const app = agent({ name: "fake-acp-agent" })
     return { sessionId, configOptions: [modelOption(currentModel)] };
   })
   .onRequest(methods.agent.session.resume, ({ params }) => {
-    if (!load()[params.sessionId]) throw new Error(`unknown session ${params.sessionId}`);
+    if (process.env.FAKE_AGENT_RESUME === "fail" || !load()[params.sessionId])
+      throw new Error(`unknown session ${params.sessionId}`);
     return { configOptions: [modelOption(currentModel)] };
   })
   .onRequest(methods.agent.session.setConfigOption, ({ params }) => {

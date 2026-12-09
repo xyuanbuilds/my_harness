@@ -41,7 +41,6 @@ export class ProviderService {
   }
 
   upsert(req: UpsertProviderRequest): ProviderView {
-    validate(req);
     const existing = req.id
       ? this.db.select().from(providers).where(eq(providers.id, req.id)).get()
       : undefined;
@@ -123,17 +122,4 @@ export class ProviderService {
       createdAt: r.createdAt,
     };
   }
-}
-
-function validate(req: UpsertProviderRequest): void {
-  const problems: string[] = [];
-  if (!req.name?.trim()) problems.push("name is required");
-  if (req.driver !== "deepseek" && req.driver !== "openai-compatible") {
-    problems.push('driver must be "deepseek" or "openai-compatible"');
-  }
-  if (!/^https?:\/\//.test(req.baseUrl ?? "")) problems.push("baseUrl must be an http(s) URL");
-  if (!Array.isArray(req.models) || req.models.length === 0)
-    problems.push("models must be non-empty");
-  if (!req.models?.includes(req.defaultModel)) problems.push("defaultModel must be one of models");
-  if (problems.length) throw new BadRequestException(problems.join("; "));
 }

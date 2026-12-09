@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import { openDatabase, type Db } from "../src/db/database";
 import { sessions, turns } from "../src/db/schema";
 import { createSessionRuntime } from "../src/runtime/default-session-runtime";
-import { LocalProcessSandboxProvider } from "../src/runtime/local-process-sandbox-provider";
+import { LocalProcessSandboxBackend } from "../src/runtime/local-process-sandbox-backend";
 import { TurnInProgressError, type SessionRuntime } from "../src/runtime/session-runtime";
 
 const repo = resolve(__dirname, "../../..");
@@ -16,14 +16,14 @@ const AGENT_CMD = `node ${join(__dirname, "fixtures/fake-acp-agent.mts")}`;
 
 let db: Db;
 let baseDir: string;
-let sandboxes: LocalProcessSandboxProvider;
+let sandboxes: LocalProcessSandboxBackend;
 let runtime: SessionRuntime;
 
-async function setup(opts: { idleTimeoutMs?: number } = {}) {
+async function setup(opts: { idleTimeoutMs?: number; agentEnv?: Record<string, string> } = {}) {
   runtime = await createSessionRuntime({
     db,
     sandboxes,
-    launchEnv: async () => ({ ACP_AGENT_CMD: AGENT_CMD }),
+    launchEnv: async () => ({ ACP_AGENT_CMD: AGENT_CMD, ...opts.agentEnv }),
     idleTimeoutMs: opts.idleTimeoutMs,
     healthTimeoutMs: 10_000,
   });
@@ -92,7 +92,7 @@ async function runTurn(sessionId: string, text: string, afterSeq = 0) {
 beforeEach(() => {
   db = openDatabase(":memory:");
   baseDir = mkdtempSync(join(tmpdir(), "runtime-test-"));
-  sandboxes = new LocalProcessSandboxProvider({ baseDir, tunnelCommand: TUNNEL });
+  sandboxes = new LocalProcessSandboxBackend({ baseDir, tunnelCommand: TUNNEL });
 });
 
 afterEach(async () => {
@@ -221,6 +221,58 @@ describe("SessionRuntime", () => {
     expect(messageText(second.events)).toContain("(turn 2"); // agent-side history survived
   });
 
+  test("a running turn is never idle-reaped, even when it outlasts the idle timeout", async () => {
+    await setup({ idleTimeoutMs: 300 });
+    const sid = createSession();
+    const first = await runTurn(sid, "one"); // arms the idle timer
+    const { turnId } = await runtime.prompt(sid, "slow task");
+    await new Promise((r) => setTimeout(r, 1000));
+    await runtime.cancel(sid);
+    const names = (await collect(sid, turnEnded(turnId), first.events.at(-1)!.seq)).map(
+      describeEvent,
+    );
+
+    expect(names).not.toContain("lifecycle:stopped(idle)");
+    expect(names.at(-1)).toBe("completed:cancelled");
+  });
+
+  test("an agent that cannot resume gets a context reset; the sandbox and workspace are kept", async () => {
+    await setup({ idleTimeoutMs: 300, agentEnv: { FAKE_AGENT_RESUME: "0" } });
+    const sid = createSession();
+    const first = await runTurn(sid, "one");
+    const before = db.select().from(sessions).where(eq(sessions.id, sid)).get()!;
+    const stopped = await collect(
+      sid,
+      (e) => e.type === "sandbox.lifecycle" && e.status === "stopped",
+      first.events.at(-1)!.seq,
+    );
+
+    const second = await runTurn(sid, "two", stopped.at(-1)!.seq);
+    const after = db.select().from(sessions).where(eq(sessions.id, sid)).get()!;
+
+    expect(second.names).toContain("lifecycle:ready(context_reset)");
+    expect(messageText(second.events)).toContain("(turn 1"); // a fresh Agent Session
+    expect(after.acpSessionId).not.toBe(before.acpSessionId);
+    expect(after.sandboxId).toBe(before.sandboxId); // stopped and restarted, never destroyed
+  });
+
+  test("a failed resume falls back to a context reset instead of failing the turn", async () => {
+    await setup({ idleTimeoutMs: 300, agentEnv: { FAKE_AGENT_RESUME: "fail" } });
+    const sid = createSession();
+    const first = await runTurn(sid, "one");
+    const stopped = await collect(
+      sid,
+      (e) => e.type === "sandbox.lifecycle" && e.status === "stopped",
+      first.events.at(-1)!.seq,
+    );
+
+    const second = await runTurn(sid, "two", stopped.at(-1)!.seq);
+
+    expect(second.names).toContain("lifecycle:ready(context_reset)");
+    expect(second.names.at(-1)).toBe("completed:end_turn");
+    expect(messageText(second.events)).toContain("(turn 1");
+  });
+
   test("agent crash fails the turn; the next prompt recovers the session", async () => {
     await setup();
     const sid = createSession();
@@ -232,14 +284,46 @@ describe("SessionRuntime", () => {
     expect(messageText(next.events)).toContain("(turn 2");
   });
 
-  test("dispose destroys the sandbox", async () => {
+  test("destroy removes the sandbox and its workspace", async () => {
     await setup();
     const sid = createSession();
     await runTurn(sid, "hello");
     const { sandboxId } = db.select().from(sessions).where(eq(sessions.id, sid)).get()!;
-    await runtime.dispose(sid);
+    await runtime.destroy(sid);
     expect(await sandboxes.listOwned()).toEqual([]);
     expect(existsSync(join(baseDir, sandboxId!))).toBe(false);
+  });
+
+  test("destroy while the sandbox is still booting does not leak the sandbox", async () => {
+    await setup();
+    const sid = createSession();
+    await runtime.prompt(sid, "hello"); // returns before the sandbox is up
+    await runtime.destroy(sid);
+    // A leaked boot would start its sandbox shortly after destroy returns (spawn + health polling),
+    // so look again after giving it time; checking only immediately would miss it.
+    await new Promise((r) => setTimeout(r, 1500));
+
+    expect(await sandboxes.listOwned()).toEqual([]);
+    const sandboxId = db.select().from(sessions).where(eq(sessions.id, sid)).get()!.sandboxId;
+    if (sandboxId) expect(existsSync(join(baseDir, sandboxId))).toBe(false);
+  });
+
+  test("close while the sandbox is still booting does not leak the sandbox", async () => {
+    await setup();
+    const sid = createSession();
+    const { turnId } = await runtime.prompt(sid, "hello");
+    await runtime.close();
+
+    expect(await sandboxes.listOwned()).toEqual([]);
+    const row = db.select().from(turns).where(eq(turns.id, turnId)).get()!;
+    expect(row.status).toBe("error"); // the turn is settled, not left "running"
+  });
+
+  test("prompting after close is rejected", async () => {
+    await setup();
+    const sid = createSession();
+    await runtime.close();
+    await expect(runtime.prompt(sid, "x")).rejects.toThrow(/shutting down/);
   });
 
   test("startup reconciles state left by a crashed gateway", async () => {
@@ -257,6 +341,20 @@ describe("SessionRuntime", () => {
     expect(db.select().from(turns).where(eq(turns.id, "t1")).get()!.status).toBe("error");
     const [e] = await collect(sid, () => true);
     expect(describeEvent(e!)).toBe("error:gateway_restart");
+  });
+
+  test("after a gateway restart the next prompt resumes the agent session", async () => {
+    await setup();
+    const sid = createSession();
+    const first = await runTurn(sid, "one");
+    await runtime.close(); // gateway shutdown stops, never destroys
+
+    await setup(); // a new gateway process on the same database
+    const second = await runTurn(sid, "two", first.events.at(-1)!.seq);
+
+    expect(second.names).toContain("lifecycle:ready");
+    expect(second.names).not.toContain("lifecycle:ready(context_reset)");
+    expect(messageText(second.events)).toContain("(turn 2");
   });
 
   test("prompting an unknown session throws", async () => {
